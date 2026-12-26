@@ -1,0 +1,16 @@
+const pad = (n) => String(n).padStart(2, '0');
+export const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+export const today = () => iso(new Date());
+export const clock = () => { const d = new Date(); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+export const monthOf = (day) => day.slice(0, 7);
+export const thisMonth = () => monthOf(today());
+export const parse = (day) => new Date(`${day}T00:00:00`);
+export const addDays = (day, n) => { const d = parse(day); d.setDate(d.getDate() + n); return iso(d); };
+export const addMonths = (month, n) => { const [y, m] = month.split('-').map(Number); return monthOf(iso(new Date(y, m - 1 + n, 1))); };
+export const daysBetween = (a, b) => Math.round((parse(b) - parse(a)) / 864e5);
+export const nights = (a, b) => Math.max(1, daysBetween(a, b));
+export const lastMonths = (n, end = thisMonth()) => Array.from({ length: n }, (_, i) => addMonths(end, i - n + 1));
+export const monthsBetween = (a, b) => { const out = []; for (let m = a; m <= b; m = addMonths(m, 1)) out.push(m); return out; };
+export const shortDay = (day) => parse(day).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+export const isDay = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(parse(v).getTime()) && iso(parse(v)) === v;
+export const isMonth = (v) => /^\d{4}-(0[1-9]|1[0-2])$/.test(v);
