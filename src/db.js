@@ -1,10 +1,10 @@
 // The connection to Firestore, where everything is kept, and the list of collections.
 //
 // users          one per person
-// logins         "phone:98..." or "email:a@b.com" -> user, so a number or email is never used twice
+// logins         "phone:98..." or "email:a@b.com" -> the accounts of that number or email
 // properties     name, fees, floors, room types, staff and reminder settings
 //   layout/rooms   every room and who is in it, in one document
-//   stays          one per booking, with its bills and the total paid
+//   stays          one per booking, with its bills and the total paid (files/proof holds the ID photo)
 //   payments, expenses, complaints, reminders
 //   months         totals per month, so the dashboard does not read every payment
 // app_months     app fee payments, one document per property and month
@@ -35,7 +35,7 @@ async function connect() {
   return getFirestore(app);
 }
 export const db = await connect();
-export const increment = FieldValue.increment;
+export const { increment, arrayUnion, arrayRemove } = FieldValue;
 
 export const users = db.collection('users');
 export const properties = db.collection('properties');

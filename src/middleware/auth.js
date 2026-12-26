@@ -7,12 +7,13 @@ export const makeToken = (user) => jwt.sign({ id: user.id, v: user.token_version
 
 const blocked = (role) => new ApiError(403, role === 'admin' ? 'This account is blocked. Contact the super admin.' : 'This app is not available for your property right now. Contact your admin.', 'BLOCKED');
 
-// Finds the property a person belongs to and stops them if it is blocked.
+// The property an account belongs to. A resident belongs to one only while staying there.
+export const homeOf = async (user) => (user.property_id && (user.role === 'admin' || user.open_stays.length) ? get(properties.doc(String(user.property_id))) : null);
+
+// The same, but stops if there is none or it is blocked.
 export async function propertyOf(user) {
   if (user.role === 'super') return null;
-  // A resident belongs to a property only while staying there.
-  const belongs = user.property_id && (user.role === 'admin' || user.open_stays.length);
-  const property = belongs ? await get(properties.doc(String(user.property_id))) : null;
+  const property = await homeOf(user);
   if (!property) throw new ApiError(403, 'This login is not linked to a property. Contact your admin.');
   if (!property.active) throw blocked(user.role);
   return property;

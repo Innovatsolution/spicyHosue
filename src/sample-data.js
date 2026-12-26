@@ -36,8 +36,8 @@ export async function seed(password = 'demo1234') {
   const person = (role, name, phone, email, more = {}) => {
     const id = newId();
     save(users.doc(String(id)), newUser({ role, name, phone, email, password_hash: hash, ...more }));
-    save(loginRef('phone', phone), { user_id: id });
-    if (email) save(loginRef('email', email), { user_id: id });
+    save(loginRef('phone', phone), { user_ids: [id] });
+    if (email) save(loginRef('email', email), { user_ids: [id] });
     return id;
   };
   person('super', 'Super admin', '1234500000', 'super@example.com');
@@ -69,7 +69,7 @@ export async function seed(password = 'demo1234') {
       return stayId;
     };
 
-    const guests = p.type === 'hotel' ? Array.from({ length: 12 }, (_, i) => { const g = { name: PEOPLE[(i + 5) % PEOPLE.length], phone: `12345${num}9${String(i).padStart(3, '0')}`, email: null }; return { ...g, id: person('user', g.name, g.phone, null, { active: false, password_hash: null, property_id: id, property_ids: [id] }) }; }) : [];
+    const guests = p.type === 'hotel' ? Array.from({ length: 12 }, (_, i) => { const g = { name: PEOPLE[(i + 5) % PEOPLE.length], phone: `12345${num}9${String(i).padStart(3, '0')}`, email: null }; return { ...g, id: person('user', g.name, g.phone, null, { active: false, password_hash: null, property_id: id }) }; }) : [];
     const floors = {};
     const rooms = [];
     const eaters = [];
@@ -91,7 +91,7 @@ export async function seed(password = 'demo1234') {
         const who = { name, phone: `12345${num}${String(k + 1).padStart(4, '0')}`, email: `${dot(name)}${num}${k + 1}@example.com` };
         const { stay, pays } = currentStay(property, place, who, k, first);
         const openStays = []; // filled in once the stay has its id
-        const userId = person('user', who.name, who.phone, who.email, { property_id: id, property_ids: [id], open_stays: openStays });
+        const userId = person('user', who.name, who.phone, who.email, { property_id: id, open_stays: openStays });
         eaters.push(userId);
         unit.stay_id = addStay(stay, userId, pays);
         openStays.push(unit.stay_id);

@@ -9,7 +9,7 @@ import { appMonthRef, feeBook, feeFor } from '../services/money.js';
 import { propertyData } from '../services/properties.js';
 import { sendMessage } from '../services/messaging.js';
 import { autoBlockOn, blockChange, paymentsOf, releaseChange, setAutoBlock, unpaidEarlier } from '../services/blocking.js';
-import { addUser, loginTaken } from '../services/users.js';
+import { addUser, findUsers } from '../services/users.js';
 
 export const superAdmin = Router();
 const sum = (list, f) => list.reduce((n, x) => n + f(x), 0);
@@ -55,10 +55,17 @@ const newProperty = z.object({ type: z.enum(['pg', 'hotel', 'apt'], 'Choose the 
 
 superAdmin.post('/properties', async (req, res) => {
   const b = check(newProperty, req.body);
-  if (b.email) check(password, b.password);
-  const hash = b.email ? await bcrypt.hash(b.password, 10) : null;
+  if (b.password) check(password, b.password);
+  const typedHash = b.password ? await bcrypt.hash(b.password, 10) : null;
   const propertyId = await db.runTransaction(async (t) => {
-    if ((await loginTaken('phone', b.phone, t)) || (await loginTaken('email', b.email, t))) throw clash('This mobile number or email already has a login.');
+    // The same person may run many properties. Only the very same property is stopped, for example after a double tap.
+    const others = (await findUsers('phone', b.phone, t)).filter((u) => u.role === 'admin');
+    const theirs = others.length ? rows({ docs: await t.getAll(...others.map((u) => properties.doc(String(u.property_id)))) }) : [];
+    if (theirs.some((p) => p.type === b.type && p.name.toLowerCase() === b.name.toLowerCase())) throw clash(`${b.name} is already added for this mobile number.`);
+    // With no password typed, the owner keeps using the password of their other property.
+    const same = others.find((u) => u.password_hash && (!b.email || u.email === b.email));
+    const hash = typedHash ?? same?.password_hash ?? null;
+    if (b.email && !hash) check(password, b.password);
     const newPropertyId = newId();
     const adminId = addUser(t, { role: 'admin', name: b.admin, phone: b.phone, email: b.email, password_hash: hash, property_id: newPropertyId });
     t.create(properties.doc(String(newPropertyId)), propertyData({ ...b, adminId, fee: b.fee ?? APP_FEE[b.type] }));

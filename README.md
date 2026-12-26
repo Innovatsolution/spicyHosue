@@ -105,6 +105,11 @@ With `NODE_ENV=production` the server will not start while the secret, messages 
 - The super admin can block and release any account. While it is blocked, its admin and residents cannot sign in and its public form is closed. Nothing is deleted.
 - With automatic blocking on (the default), an account with an unpaid app fee from an earlier month is blocked when the next month starts. It is released when those months are paid. An account released by hand stays open until the next month starts. An account blocked by hand opens only when it is released by hand.
 - A blocked account still owes what was due, and new fees stop from the month after.
+- One mobile number or email can have many accounts. After OTP, the person chooses from all of them. With a password, only the accounts that have that password open; if that is one, it opens straight away.
+- To give an owner a second property, add it with the same mobile number (and the same email, if you enter one). Leave the password empty to keep their password, or type a different one to keep that property separate.
+- "Forgot password" changes the password of every account with that email.
+- When adding a resident, the number may already be in use anywhere. The same name and number at the same property counts as the same person with one more place. A different name is a different person, and the public link then asks which of them it is.
+- Government proof photos are optional and kept as base64 in Firestore, in `stays/{stay}/files/proof`, at most 700 KB each. Only that property's admin and the super admin can open them. They stay until the admin deletes them.
 - The public link asks for a mobile number and finds only someone staying at that property now. It shows their first name and room. The number is not checked with an OTP, so anyone who has the link and knows a resident's number can see that, send a complaint, change a meal or set a leaving date for them. After 15 numbers that are not found, that internet address must wait 15 minutes.
 - Someone whose number is not registered can still send a complaint with their name.
 - Leaving date (PGs and apartments): a resident can choose the notice period (30 days to begin with, the admin can change it) or any date within a year. It shows on their bed or flat. Nothing else happens by itself: the admin marks the place vacant, and rent is charged until then.
@@ -118,7 +123,7 @@ Fees, categories and starting room types are in `src/catalog.js`.
 
 ```
 src/routes       auth, super, admin, user and public form addresses
-src/services     money, blocking, reminders, complaints, food, notice, OTP codes, messages
+src/services     money, blocking, reminders, complaints, food, notice, proof photos, OTP codes, messages
 src/middleware   sign-in and permission checks
 src/db.js        connection to Firestore and the list of collections
 scripts          seed

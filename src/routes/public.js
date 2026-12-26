@@ -5,12 +5,12 @@ import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { get, layoutRef, properties, publicLinkRef } from '../db.js';
 import { CATALOG, roomName } from '../catalog.js';
-import { ApiError, missing } from '../errors.js';
+import { ApiError, bad, missing } from '../errors.js';
 import { check, phone, text, z } from '../validate.js';
 import { addComplaint, complaintRule } from '../services/complaints.js';
 import { chooseMeal, choiceRule, foodFor } from '../services/food.js';
 import { noticeRule } from '../services/notice.js';
-import { giveNotice, residentByPhone, residentHome } from '../services/residents.js';
+import { giveNotice, residentHome, residentsByPhone } from '../services/residents.js';
 import { onePhoto } from '../uploads.js';
 
 export const publicForm = Router();
@@ -36,10 +36,17 @@ const allPlaces = async (p) => {
   const numbers = ((await layoutRef(p).get()).data()?.rooms ?? []).map((r) => r.number).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
   return [...numbers.map((n) => roomName(p.type, n)), ...CATALOG[p.type].sharedPlaces];
 };
+const personRule = z.object({ phone, person: z.coerce.number().int().positive().optional() });
+async function peopleFor(req) {
+  const { phone: number, person } = check(personRule, req.body);
+  const people = await residentsByPhone(req.property, number);
+  return { number, people: person ? people.filter((u) => u.id === person) : people };
+}
 async function knownPerson(req) {
-  const person = await residentByPhone(req.property, check(z.object({ phone }), req.body).phone);
-  if (!person) throw new ApiError(404, 'This mobile number is not registered here. Check the number or ask the office.', 'UNKNOWN_NUMBER');
-  return person;
+  const { people } = await peopleFor(req);
+  if (!people.length) throw new ApiError(404, 'This mobile number is not registered here. Check the number or ask the office.', 'UNKNOWN_NUMBER');
+  if (people.length > 1) throw bad('Choose your name first.');
+  return people[0];
 }
 
 publicForm.get('/complaints/:token', general, openLink, async (req, res) => {
@@ -48,9 +55,12 @@ publicForm.get('/complaints/:token', general, openLink, async (req, res) => {
 
 // The number is sent in the body, so it never ends up in an address or a server log.
 publicForm.post('/complaints/:token/person', general, wrongNumbers, openLink, async (req, res) => {
-  const person = await knownPerson(req);
-  const [home, food] = await Promise.all([residentHome(req.property, person), foodFor(req.property, person.id)]);
-  res.json({ name: person.name.split(' ')[0], ...home, food });
+  const { people } = await peopleFor(req);
+  if (!people.length) throw new ApiError(404, 'This mobile number is not registered here. Check the number or ask the office.', 'UNKNOWN_NUMBER');
+  res.json({ people: await Promise.all(people.map(async (u) => {
+    const [home, food] = await Promise.all([residentHome(req.property, u), foodFor(req.property, u.id)]);
+    return { id: u.id, name: u.name.split(' ')[0], ...home, food };
+  })) });
 });
 
 publicForm.put('/complaints/:token/food', general, wrongNumbers, openLink, async (req, res) => {
@@ -68,8 +78,9 @@ publicForm.put('/complaints/:token/notice', general, wrongNumbers, openLink, asy
 // Someone who is not registered, such as a family member, can still send a complaint with their name.
 publicForm.post('/complaints/:token', general, complaints, perLink, openLink, onePhoto, async (req, res) => {
   const p = req.property;
-  const { phone: number } = check(z.object({ phone }), req.body);
-  const person = await residentByPhone(p, number);
+  const { number, people } = await peopleFor(req);
+  if (people.length > 1) throw bad('Choose your name first.');
+  const [person] = people;
   const { places, categories } = person ? await residentHome(p, person) : { places: await allPlaces(p), categories: CATALOG[p.type].complaintCategories };
   const name = person?.name ?? check(z.object({ name: text('name', 80) }), req.body).name;
   const b = check(complaintRule(places, categories), req.body);

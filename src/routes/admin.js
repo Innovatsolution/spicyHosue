@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
-import { db, get, increment, inside, layoutRef, loginRef, monthRef, newId, propertyRef, publicLinkRef, rows, users } from '../db.js';
+import { db, get, increment, inside, layoutRef, monthRef, newId, propertyRef, publicLinkRef, rows, users } from '../db.js';
 import { CATALOG, PAYMENT_MODES, placeName, rupees } from '../catalog.js';
 import { addDays, lastMonths, monthOf, thisMonth, today } from '../dates.js';
 import { ApiError, bad, clash, missing } from '../errors.js';
@@ -10,8 +10,9 @@ import { addMissingCharges, missingCharges, moneyOf, openStays, settle } from '.
 import { foodBoard, setUpFood, setupRule } from '../services/food.js';
 import { nextReminder, remindAt, remindStay } from '../services/reminders.js';
 import { daysRule, leaveRule, noticeDays, setLeaving } from '../services/notice.js';
-import { addUser, loginTaken } from '../services/users.js';
-import { photoOptions } from '../uploads.js';
+import { readProof, removeProof, saveProof } from '../services/proof.js';
+import { addLogin, addUser, findUsers, removeLogin } from '../services/users.js';
+import { onePhoto, photoOptions } from '../uploads.js';
 
 export const admin = Router();
 const sum = (list, f) => list.reduce((n, x) => n + Number(f(x)), 0);
@@ -107,7 +108,7 @@ admin.delete('/room-types/:id', async (req, res) => {
 
 /* Rooms and who is in them */
 const stayView = (p, s, money = moneyOf(s)) => ({
-  id: s.id, name: s.name, phone: s.phone, email: s.email, place: placeName(p.type, s.number, s.label), price: s.price, deposit: s.deposit, fromDate: s.from_date, checkoutDate: s.checkout_date, endedOn: s.ended_on, remind: s.remind, leaveOn: s.leave_on ?? null, noticeOn: s.notice_on ?? null,
+  id: s.id, name: s.name, phone: s.phone, email: s.email, place: placeName(p.type, s.number, s.label), price: s.price, deposit: s.deposit, fromDate: s.from_date, checkoutDate: s.checkout_date, endedOn: s.ended_on, remind: s.remind, leaveOn: s.leave_on ?? null, noticeOn: s.notice_on ?? null, hasProof: !!s.has_proof,
   charged: money.charged, paid: money.paid, balance: money.balance, status: money.status, dueDate: money.dueDate, nextReminder: s.ended_on ? 'Left' : nextReminder(p.settings, p.type, s, money),
 });
 
@@ -163,7 +164,7 @@ admin.post('/stays', async (req, res) => {
   if (b.fromDate < addDays(today(), -366)) throw bad('The start date is more than a year ago.');
   if (hotel) { check(day('check-out date'), b.checkoutDate); if (b.checkoutDate <= b.fromDate) throw bad('The check-out date must be after the check-in date.'); if (b.checkoutDate < today()) throw bad('The check-out date has passed.'); }
   const unitIds = [...new Set(b.unitIds)];
-  const hash = b.email && b.password ? await bcrypt.hash(check(password, b.password), 10) : null;
+  const hash = b.password ? await bcrypt.hash(check(password, b.password), 10) : null;
 
   const stayIds = await db.runTransaction(async (t) => {
     // Firestore wants every read first, then the writes.
@@ -200,28 +201,20 @@ admin.post('/stays', async (req, res) => {
   res.status(201).json({ stayIds });
 });
 
-// The person's mobile number is their login. Someone who stayed before gets the same login back.
+// The same number may be used by anyone, anywhere: the owner, someone at another property, or a family member here.
+// Only the same name and number at this property is the same person, who then keeps one login for all their places.
 // Reads now and gives back a function that saves, because reads must come before writes.
 async function findOrAddResident(t, p, b, hash) {
-  const [userId, emailOwner] = [await loginTaken('phone', b.phone, t), await loginTaken('email', b.email, t)];
-  if (emailOwner && emailOwner !== userId) throw clash('This email already has a login.');
-  const known = userId && (await get(users.doc(String(userId)), t));
+  const known = (await findUsers('phone', b.phone, t)).find((u) => u.role === 'user' && u.property_id === p.id && u.name.toLowerCase() === b.name.toLowerCase());
   if (b.email && !hash && !known?.password_hash) check(password, b.password);
-  if (!known) return (stayIds) => addUser(t, { role: 'user', name: b.name, phone: b.phone, email: b.email, password_hash: hash, property_id: p.id, property_ids: [p.id], open_stays: stayIds });
-  if (known.role !== 'user') throw clash('This mobile number belongs to an admin login.');
-  if (known.open_stays.length && known.property_id !== p.id) throw clash('This mobile number is already staying at another property.');
-  // Do not let this property change the email or password of a person it did not register.
-  const theirs = known.property_ids.includes(p.id);
-  const newEmail = b.email && b.email !== known.email && (!known.email || theirs);
+  if (!known) return (stayIds) => addUser(t, { role: 'user', name: b.name, phone: b.phone, email: b.email, password_hash: hash, property_id: p.id, open_stays: stayIds });
+  const newEmail = b.email && b.email !== known.email;
   return (stayIds) => {
     t.update(users.doc(String(known.id)), {
-      name: b.name, active: true, property_id: p.id, property_ids: [...new Set([...known.property_ids, p.id])], open_stays: [...known.open_stays, ...stayIds],
-      ...(newEmail && { email: b.email }), ...(hash && (!known.password_hash || theirs) && { password_hash: hash, token_version: known.token_version + 1 }),
+      active: true, open_stays: [...known.open_stays, ...stayIds],
+      ...(newEmail && { email: b.email }), ...(hash && { password_hash: hash, token_version: known.token_version + 1 }),
     });
-    if (newEmail) {
-      if (known.email) t.delete(loginRef('email', known.email));
-      t.create(loginRef('email', b.email), { user_id: known.id });
-    }
+    if (newEmail) { removeLogin(t, 'email', known.email, known.id); addLogin(t, 'email', b.email, known.id); }
     return known.id;
   };
 }
@@ -292,6 +285,10 @@ admin.patch('/stays/:id', async (req, res) => {
   await stayRef(req.property, s.id).update({ remind });
   res.json({ ok: true });
 });
+// Government proof. Only this property's admin and the super admin can open it.
+admin.get('/stays/:id/proof', async (req, res) => { res.set('cache-control', 'no-store'); res.json(await readProof(req.property, idFrom(req))); });
+admin.put('/stays/:id/proof', onePhoto, async (req, res) => { await saveProof(req.property, idFrom(req), req.file); res.json({ ok: true }); });
+admin.delete('/stays/:id/proof', async (req, res) => { await removeProof(req.property, idFrom(req)); res.json({ ok: true }); });
 admin.put('/stays/:id/notice', async (req, res) => { await setLeaving(req.property, idFrom(req), check(leaveRule, req.body).leaveOn); res.json({ ok: true }); });
 admin.put('/notice-days', async (req, res) => {
   const { days } = check(daysRule, req.body);

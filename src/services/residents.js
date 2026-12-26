@@ -3,7 +3,7 @@ import { db, inside, rows } from '../db.js';
 import { missing } from '../errors.js';
 import { CATALOG, placeName, roomName } from '../catalog.js';
 import { noticeFor, setLeaving } from './notice.js';
-import { findUser } from './users.js';
+import { findUsers } from './users.js';
 
 export async function residentHome(property, user) {
   const stays = rows({ docs: await db.getAll(...user.open_stays.map((id) => inside(property, 'stays').doc(String(id)))) });
@@ -19,8 +19,5 @@ export async function giveNotice(property, user, { stayId, leaveOn }) {
   return (await residentHome(property, user)).notice;
 }
 
-// Finds a resident by mobile number, but only if they are staying at this property now.
-export async function residentByPhone(property, phone) {
-  const user = await findUser('phone', phone);
-  return user?.role === 'user' && user.active && user.property_id === property.id && user.open_stays.length ? user : null;
-}
+// Everyone staying at this property now with this mobile number. A family may share one.
+export const residentsByPhone = async (property, phone) => (await findUsers('phone', phone)).filter((u) => u.role === 'user' && u.active && u.property_id === property.id && u.open_stays.length);

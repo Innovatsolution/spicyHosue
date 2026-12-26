@@ -33,7 +33,7 @@ async function call(method, url, body, token, headers = {}) {
 }
 const ok = async (...a) => { const r = await call(...a); assert.ok(r.status < 300, `${a[0]} ${a[1]} -> ${r.status} ${JSON.stringify(r.body)}`); return r.body; };
 const fails = async (status, ...a) => { const r = await call(...a); assert.equal(r.status, status, `${a[0]} ${a[1]} -> ${JSON.stringify(r.body)}`); return r.body.error; };
-const login = async (email, password = 'demo1234') => (await ok('POST', '/auth/login', { email, password })).token;
+const login = async (email, password = 'demo1234') => (await ok('POST', '/auth/login', { login: email, password })).accounts[0].token;
 const lastCode = (to) => outbox.findLast((m) => m.to === to).message.match(/\d{6}/)[0];
 const freeUnit = async (token, headers) => (await ok('GET', '/admin/rooms', null, token, headers)).flatMap((r) => r.units.map((u) => ({ ...u, price: r.price, room: r }))).find((u) => !u.stayId);
 
@@ -68,8 +68,8 @@ test('sign in with a mobile number and OTP', async () => {
   const good = lastCode('1234510004');
   await fails(400, 'POST', '/auth/otp/verify', { phone: '1234510004', code: good === '000000' ? '111111' : '000000' });
   const s = await ok('POST', '/auth/otp/verify', { phone: '1234510004', code: good });
-  assert.equal(s.user.role, 'user');
-  tokens.user = s.token;
+  assert.equal(s.accounts.length, 1); assert.equal(s.accounts[0].user.role, 'user');
+  tokens.user = s.accounts[0].token;
   await fails(400, 'POST', '/auth/otp/verify', { phone: '1234510004', code: good }); // works once only
 });
 
@@ -87,7 +87,7 @@ test('forgot password changes it and signs out other devices', async () => {
   await ok('POST', '/auth/forgot', { email });
   await ok('POST', '/auth/reset', { email, code: lastCode(email), password: 'new-password' });
   await fails(401, 'GET', '/auth/me', null, old);
-  await fails(401, 'POST', '/auth/login', { email, password: 'demo1234' });
+  await fails(401, 'POST', '/auth/login', { login: email, password: 'demo1234' });
   await login(email, 'new-password');
 });
 
@@ -110,7 +110,7 @@ test('the super admin adds, blocks and releases an account', async () => {
   const b = { type: 'pg', name: 'Test PG', city: 'Mysuru', admin: 'Test Admin', phone: '1234577777', email: 'test.admin@example.com', password: 'longenough' };
   await fails(400, 'POST', '/super/properties', { ...b, password: 'short' }, tokens.super);
   const { id } = await ok('POST', '/super/properties', b, tokens.super);
-  assert.match(await fails(409, 'POST', '/super/properties', b, tokens.super), /already has a login/);
+  assert.match(await fails(409, 'POST', '/super/properties', b, tokens.super), /already added/);
   const t = await login(b.email, b.password);
   assert.deepEqual((await ok('GET', '/admin/room-types', null, t)).map((x) => x.capacity), [1, 2, 3]);
   const fee = async () => (await ok('GET', '/super/payments', null, tokens.super)).rows.find((x) => x.id === id);
@@ -118,7 +118,7 @@ test('the super admin adds, blocks and releases an account', async () => {
   await ok('PATCH', `/super/properties/${id}`, { active: false }, tokens.super);
   assert.equal((await fee()).fee, 1499); // what was due stays due
   assert.match(await fails(403, 'GET', '/admin/rooms', null, t), /blocked/);
-  assert.match(await fails(403, 'POST', '/auth/login', { email: b.email, password: b.password }), /blocked/);
+  assert.match(await fails(403, 'POST', '/auth/login', { login: b.email, password: b.password }), /blocked/);
   await ok('PATCH', `/super/properties/${id}`, { active: true }, tokens.super);
   await ok('GET', '/admin/rooms', null, t);
   assert.equal((await fee()).fee, 1499);
@@ -149,7 +149,6 @@ test('a PG bed: book, part pay, pay, mark vacant', async () => {
   const b = { unitIds: [u.id], name: 'Asha Menon', phone: '1234588888', email: 'asha@example.com', password: 'asha-password', fromDate: today(), deposit: 5000, paid: 1000, mode: 'UPI' };
   await fails(400, 'POST', '/admin/stays', { ...b, paid: u.price + 1 }, t);
   await fails(400, 'POST', '/admin/stays', { ...b, fromDate: addDays(today(), 1) }, t);
-  await fails(409, 'POST', '/admin/stays', { ...b, phone: '1234500002' }, t);
   const { stayIds: [id] } = await ok('POST', '/admin/stays', b, t);
   await fails(409, 'POST', '/admin/stays', { ...b, phone: '1234588889', email: '' }, t);
   let s = await ok('GET', `/admin/stays/${id}`, null, t);
@@ -166,7 +165,7 @@ test('a PG bed: book, part pay, pay, mark vacant', async () => {
   assert.equal(s.status, 'Paid'); assert.equal(s.history.length, 3);
   await fails(409, 'DELETE', `/admin/rooms/${u.room.id}`, null, t);
   await ok('POST', `/admin/stays/${id}/end`, {}, t);
-  await fails(401, 'POST', '/auth/login', { email: 'asha@example.com', password: 'asha-password' });
+  await fails(401, 'POST', '/auth/login', { login: 'asha@example.com', password: 'asha-password' });
   await ok('POST', '/admin/stays', { ...b, paid: 0, password: '' }, t); // the same person comes back
   await login('asha@example.com', 'asha-password');
 });
@@ -326,7 +325,7 @@ test('unpaid accounts are blocked in the next month and open again when paid', a
   // Hotel Meridian owes this month only, so it stays open.
   assert.deepEqual(await blockUnpaid('2099-01-02'), ['Sai Krupa Ladies PG']);
   assert.equal((await account()).blockedFor, 'unpaid');
-  await fails(403, 'POST', '/auth/login', { email: 'padma.reddy@example.com', password: 'demo1234' });
+  await fails(403, 'POST', '/auth/login', { login: 'padma.reddy@example.com', password: 'demo1234' });
   assert.match(await fails(403, 'POST', '/auth/otp', { phone: '1234540001' }), /Contact your admin/);
   // A release by hand lasts until the next month even while the fee is unpaid.
   await ok('PATCH', `/super/properties/${id}`, { active: true }, tokens.super);
@@ -383,13 +382,13 @@ test('the public link sends complaints to its own property only', async () => {
 test('the public link finds a resident by mobile number, only at their own property', async () => {
   const link = async (t) => (await ok('POST', '/admin/public-link', {}, t)).token;
   const pg = await link(tokens.pg); const apt = await link(tokens.apt);
-  const me = await ok('POST', `/public/complaints/${pg}/person`, { phone: '+91 12345 10004' });
+  const { people: [me] } = await ok('POST', `/public/complaints/${pg}/person`, { phone: '+91 12345 10004' });
   assert.equal(me.name, 'Farhan'); assert.match(me.home, /^Room .* bed/); assert.equal(me.food.length, 2);
   assert.ok(!JSON.stringify(me).includes('12345')); assert.equal(me.places.filter((x) => x.startsWith('Room')).length, 1);
   await fails(404, 'POST', `/public/complaints/${apt}/person`, { phone: '1234510004' }); // stays at the PG, not here
   await fails(404, 'POST', `/public/complaints/${pg}/person`, { phone: '1234500001' }); // an admin
   await fails(400, 'POST', `/public/complaints/${pg}/person`, { phone: '12' });
-  assert.equal((await ok('POST', `/public/complaints/${apt}/person`, { phone: '1234530001' })).food, null);
+  assert.equal((await ok('POST', `/public/complaints/${apt}/person`, { phone: '1234530001' })).people[0].food, null);
   const f = new FormData(); for (const [k, v] of Object.entries({ phone: '1234510004', name: 'Not My Name', kind: 'Repair', category: 'Plumbing', place: me.places[0], description: 'Tap' })) f.set(k, v);
   await ok('POST', `/public/complaints/${pg}`, f);
   const [c] = await ok('GET', '/admin/complaints', null, tokens.pg);
@@ -432,7 +431,7 @@ test('residents choose meals and the admin sees who and how many', async () => {
 test('a resident chooses a leaving date and it shows on their bed or flat', async () => {
   for (const [t, phone, type] of [[tokens.pg, '1234510001', 'pg'], [tokens.apt, '1234530001', 'apt']]) {
     const { token } = await ok('POST', '/admin/public-link', {}, t);
-    const me = async () => ok('POST', `/public/complaints/${token}/person`, { phone });
+    const me = async () => (await ok('POST', `/public/complaints/${token}/person`, { phone })).people[0];
     const unit = async (id) => (await ok('GET', '/admin/rooms', null, t)).flatMap((r) => r.units).find((u) => u.stayId === id);
     const { notice, food } = await me();
     assert.equal(notice.days, 30); assert.equal(!!food, type === 'pg');
@@ -458,9 +457,76 @@ test('a resident chooses a leaving date and it shows on their bed or flat', asyn
   }
   const { token } = await ok('POST', '/admin/public-link', {}, tokens.hotel);
   const guest = (await ok('GET', '/admin/schedule', null, tokens.hotel)).people.find((x) => !x.endedOn);
-  const me = await ok('POST', `/public/complaints/${token}/person`, { phone: guest.phone });
+  const { people: [me] } = await ok('POST', `/public/complaints/${token}/person`, { phone: guest.phone });
   assert.equal(me.food, null); assert.equal(me.notice, null); // a hotel has complaints only
   await fails(404, 'PUT', `/public/complaints/${token}/notice`, { phone: guest.phone, stayId: guest.id, leaveOn: today() });
+});
+
+test('one number can own many properties, and the password decides which open', async () => {
+  const add = (over) => call('POST', '/super/properties', { type: 'pg', name: 'Owner PG', admin: 'Many Owner', phone: '1234555555', email: 'many@example.com', password: 'same-password', ...over }, tokens.super);
+  assert.equal((await add()).status, 201);
+  assert.equal((await add()).status, 409); // the very same property twice
+  assert.equal((await add({ type: 'hotel', name: 'Owner Hotel', password: '' })).status, 201); // keeps the same password
+  assert.equal((await add({ type: 'apt', name: 'Owner Flats', password: 'other-password' })).status, 201);
+  const open = async (login, password) => (await ok('POST', '/auth/login', { login, password })).accounts;
+  const names = (list) => list.map((a) => a.user.property.name);
+  assert.deepEqual(names(await open('many@example.com', 'same-password')), ['Owner PG', 'Owner Hotel']);
+  assert.deepEqual(names(await open('12345 55555', 'other-password')), ['Owner Flats']); // mobile number and password also work
+  await fails(401, 'POST', '/auth/login', { login: '1234555555', password: 'wrong-password' });
+  await ok('POST', '/auth/otp', { phone: '1234555555' });
+  const all = (await ok('POST', '/auth/otp/verify', { phone: '1234555555', code: lastCode('1234555555') })).accounts;
+  assert.equal(all.length, 3);
+  for (const a of all) assert.equal((await ok('GET', '/admin/property', null, a.token)).name, a.user.property.name);
+  // A blocked property is shown but cannot be opened.
+  await ok('PATCH', `/super/properties/${all[0].user.property.id}`, { active: false }, tokens.super);
+  const [pg, hotel2] = await open('many@example.com', 'same-password');
+  assert.equal(pg.blocked, true); assert.equal(pg.token, undefined); assert.ok(hotel2.token);
+  // A new password by email covers every property with that email.
+  await ok('POST', '/auth/forgot', { email: 'many@example.com' });
+  await ok('POST', '/auth/reset', { email: 'many@example.com', code: lastCode('many@example.com'), password: 'brand-new-pass' });
+  assert.equal((await open('many@example.com', 'brand-new-pass')).length, 3);
+});
+
+test('a mobile number can be used again for residents', async () => {
+  const book = async (t, name, phone, over = {}) => ok('POST', '/admin/stays', { unitIds: [(await freeUnit(t)).id], name, phone, fromDate: today(), mode: 'UPI', ...over }, t);
+  const phone = '1234500003'; // the apartment admin's own number
+  await book(tokens.pg, 'Amma Bhat', phone, { email: 'family@example.com', password: 'family-pass' });
+  await book(tokens.pg, 'Appa Bhat', phone);
+  await book(tokens.pg, 'amma bhat', phone); // same name: a second place for the same person
+  await book(tokens.apt, 'Amma Bhat', phone);
+  assert.deepEqual((await ok('POST', '/auth/login', { login: phone, password: 'family-pass' })).accounts.map((a) => a.user.property.name), ['Greenleaf PG']);
+  await ok('POST', '/auth/otp', { phone });
+  const { accounts } = await ok('POST', '/auth/otp/verify', { phone, code: lastCode(phone) });
+  assert.deepEqual(accounts.map((a) => `${a.user.role} ${a.user.property.name}`), ['admin Lakeview Residency', 'user Greenleaf PG', 'user Greenleaf PG', 'user Lakeview Residency']);
+  // On the public link the two people choose their name.
+  const { token } = await ok('POST', '/admin/public-link', {}, tokens.pg);
+  const { people } = await ok('POST', `/public/complaints/${token}/person`, { phone });
+  assert.deepEqual(people.map((x) => x.name), ['Amma', 'Appa']); assert.equal(people[0].notice.stays.length, 2);
+  const eat = { phone, date: addDays(today(), 1), meal: 'morning', eat: true };
+  assert.match(await fails(400, 'PUT', `/public/complaints/${token}/food`, eat), /Choose your name/);
+  await ok('PUT', `/public/complaints/${token}/food`, { ...eat, person: people[1].id });
+  await fails(404, 'PUT', `/public/complaints/${token}/food`, { ...eat, person: 5 });
+  const board = (await ok('GET', '/admin/food', null, tokens.pg)).days[1].people;
+  assert.equal(board.find((x) => x.name === 'Appa Bhat').eat.morning, true);
+  assert.equal(board.find((x) => x.name === 'Amma Bhat').eat.morning, null);
+});
+
+test('a government proof photo is kept as base64 and only the right admin sees it', async () => {
+  const t = tokens.pg; const { id } = (await ok('GET', '/admin/schedule', null, t)).people.find((x) => !x.endedOn);
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+  const form = (bytes) => { const f = new FormData(); if (bytes) f.set('photo', new Blob([bytes]), 'a.png'); return f; };
+  const path = `/admin/stays/${id}/proof`;
+  await fails(404, 'GET', path, null, t);
+  await fails(400, 'PUT', path, form(), t);
+  await fails(400, 'PUT', path, form('not a photo'), t);
+  await fails(400, 'PUT', path, form(Buffer.concat([png, Buffer.alloc(800 * 1024)])), t);
+  await ok('PUT', path, form(png), t);
+  assert.equal((await ok('GET', path, null, t)).image, `data:image/png;base64,${png.toString('base64')}`);
+  assert.equal((await ok('GET', `/admin/stays/${id}`, null, t)).hasProof, true);
+  await ok('PUT', path, form(Buffer.concat([png, Buffer.alloc(690 * 1024)])), t); // the largest one still fits in Firestore
+  await fails(404, 'GET', path, null, tokens.hotel); await fails(403, 'GET', path, null, tokens.user);
+  await ok('DELETE', path, null, t);
+  await fails(404, 'GET', path, null, t);
 });
 
 test('food records before today are deleted', async () => {
@@ -477,9 +543,8 @@ test('the super admin comes from the settings, with only a hash saved', async ()
   assert.equal(await setUpSuperAdmin({ name: 'x', email: '', password: '', phone: '' }), null);
   await assert.rejects(setUpSuperAdmin({ ...settings, password: 'short' }), /8 characters/);
   await assert.rejects(setUpSuperAdmin({ ...settings, password: '' }), /SUPER_ADMIN_PASSWORD/);
-  await assert.rejects(setUpSuperAdmin({ ...settings, email: 'joseph.mathew@example.com' }), /another login/);
   assert.equal(await setUpSuperAdmin(settings), 'updated'); // takes over the sample account
-  await fails(401, 'POST', '/auth/login', { email: 'super@example.com', password: 'demo1234' });
+  await fails(401, 'POST', '/auth/login', { login: 'super@example.com', password: 'demo1234' });
   await fails(404, 'POST', '/auth/otp', { phone: '1234500000' });
   await fails(401, 'GET', '/super/dashboard', null, tokens.super);
   const first = await login('owner@example.com', 'first-password');
@@ -493,7 +558,7 @@ test('the super admin comes from the settings, with only a hash saved', async ()
   assert.equal(await setUpSuperAdmin(settings), 'unchanged');
   await login('owner@example.com', 'reset-in-app');
   assert.equal(await setUpSuperAdmin({ ...settings, email: 'boss@example.com', password: 'second-password', phone: '1234512121' }), 'updated');
-  await fails(401, 'POST', '/auth/login', { email: 'owner@example.com', password: 'second-password' });
+  await fails(401, 'POST', '/auth/login', { login: 'owner@example.com', password: 'second-password' });
   await login('boss@example.com', 'second-password');
   await ok('POST', '/auth/otp', { phone: '1234512121' });
   // And on an empty database it is made from nothing.
