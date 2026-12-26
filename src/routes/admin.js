@@ -1,12 +1,15 @@
+import crypto from 'node:crypto';
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
-import { db, get, increment, inside, layoutRef, loginRef, monthRef, newId, propertyRef, rows, users } from '../db.js';
+import { db, get, increment, inside, layoutRef, loginRef, monthRef, newId, propertyRef, publicLinkRef, rows, users } from '../db.js';
 import { CATALOG, PAYMENT_MODES, placeName, rupees } from '../catalog.js';
 import { addDays, lastMonths, monthOf, thisMonth, today } from '../dates.js';
 import { ApiError, bad, clash, missing } from '../errors.js';
 import { check, day, id, idFrom, mode, monthFrom, optionalEmail, password, phone, rupee, rupeeOrZero, text, z } from '../validate.js';
 import { addMissingCharges, missingCharges, moneyOf, openStays, settle } from '../services/money.js';
+import { foodBoard, setUpFood, setupRule } from '../services/food.js';
 import { nextReminder, remindAt, remindStay } from '../services/reminders.js';
+import { daysRule, leaveRule, noticeDays, setLeaving } from '../services/notice.js';
 import { addUser, loginTaken } from '../services/users.js';
 import { photoOptions } from '../uploads.js';
 
@@ -23,7 +26,7 @@ const changeProperty = (p, change) => db.runTransaction(async (t) => { t.update(
 admin.get('/property', async (req, res) => {
   const p = req.property;
   const { complaintCategories, sharedPlaces, expenseCategories } = CATALOG[p.type];
-  res.json({ id: p.id, type: p.type, name: p.name, city: p.city, complaintCategories, sharedPlaces, expenseCategories, paymentModes: PAYMENT_MODES, openComplaints: p.open_complaints });
+  res.json({ id: p.id, type: p.type, name: p.name, city: p.city, complaintCategories, sharedPlaces, expenseCategories, paymentModes: PAYMENT_MODES, openComplaints: p.open_complaints, noticeDays: noticeDays(p) });
 });
 
 /* Dashboard */
@@ -104,7 +107,7 @@ admin.delete('/room-types/:id', async (req, res) => {
 
 /* Rooms and who is in them */
 const stayView = (p, s, money = moneyOf(s)) => ({
-  id: s.id, name: s.name, phone: s.phone, email: s.email, place: placeName(p.type, s.number, s.label), price: s.price, deposit: s.deposit, fromDate: s.from_date, checkoutDate: s.checkout_date, endedOn: s.ended_on, remind: s.remind,
+  id: s.id, name: s.name, phone: s.phone, email: s.email, place: placeName(p.type, s.number, s.label), price: s.price, deposit: s.deposit, fromDate: s.from_date, checkoutDate: s.checkout_date, endedOn: s.ended_on, remind: s.remind, leaveOn: s.leave_on ?? null, noticeOn: s.notice_on ?? null,
   charged: money.charged, paid: money.paid, balance: money.balance, status: money.status, dueDate: money.dueDate, nextReminder: s.ended_on ? 'Left' : nextReminder(p.settings, p.type, s, money),
 });
 
@@ -112,10 +115,12 @@ admin.get('/rooms', async (req, res) => {
   const p = req.property;
   const [rooms, stays] = await Promise.all([roomsOf(p), openStays(p)]);
   const owes = new Set(stays.filter((s) => moneyOf(s).balance > 0).map((s) => s.id));
+  // Who gave a leaving date, to show it on their bed or flat.
+  const leaving = new Map(stays.filter((s) => s.leave_on && !s.ended_on).map((s) => [s.id, { on: s.leave_on, givenOn: s.notice_on, name: s.name }]));
   const types = new Map(p.room_types.map((x) => [x.id, x]));
   res.json(rooms.sort((a, b) => a.number.localeCompare(b.number, 'en', { numeric: true })).map((r) => ({
     id: r.id, number: r.number, price: r.price, floorId: r.floor_id, typeId: r.room_type_id, type: types.get(r.room_type_id).name, capacity: types.get(r.room_type_id).capacity,
-    units: r.units.map((u) => ({ id: u.id, label: u.label, stayId: u.stay_id, owes: owes.has(u.stay_id) })),
+    units: r.units.map((u) => ({ id: u.id, label: u.label, stayId: u.stay_id, owes: owes.has(u.stay_id), leaving: leaving.get(u.stay_id) ?? null })),
   })));
 });
 
@@ -287,6 +292,12 @@ admin.patch('/stays/:id', async (req, res) => {
   await stayRef(req.property, s.id).update({ remind });
   res.json({ ok: true });
 });
+admin.put('/stays/:id/notice', async (req, res) => { await setLeaving(req.property, idFrom(req), check(leaveRule, req.body).leaveOn); res.json({ ok: true }); });
+admin.put('/notice-days', async (req, res) => {
+  const { days } = check(daysRule, req.body);
+  await changeProperty(req.property, () => ({ notice_days: days }));
+  res.json({ ok: true });
+});
 admin.post('/stays/:id/remind', async (req, res) => {
   const s = await oneStay(req);
   const money = moneyOf(s);
@@ -348,14 +359,24 @@ admin.delete('/expenses/:id', async (req, res) => {
 
 /* Staff and complaints */
 admin.get('/staff', async (req, res) => res.json(req.property.staff));
+const staffRule = z.object({ name: text('name', 80), role: text('job', 60), phone });
 admin.post('/staff', async (req, res) => {
-  const b = check(z.object({ name: text('name', 80), role: text('job', 60) }), req.body);
+  const b = check(staffRule, req.body);
   const staffId = newId();
   await changeProperty(req.property, ({ staff }) => {
     if (staff.length >= 200) throw bad('Up to 200 staff can be added.');
     return { staff: [...staff, { id: staffId, ...b }] };
   });
   res.status(201).json({ id: staffId });
+});
+admin.put('/staff/:id', async (req, res) => {
+  const staffId = idFrom(req);
+  const b = check(staffRule, req.body);
+  await changeProperty(req.property, ({ staff }) => {
+    if (!staff.some((s) => s.id === staffId)) throw missing('Staff member not found.');
+    return { staff: staff.map((s) => (s.id === staffId ? { ...s, ...b } : s)) };
+  });
+  res.json({ ok: true });
 });
 admin.delete('/staff/:id', async (req, res) => {
   const staffId = idFrom(req);
@@ -368,7 +389,29 @@ admin.delete('/staff/:id', async (req, res) => {
   res.json({ ok: true });
 });
 
-const complaintView = (c) => ({ id: c.id, number: `C-${c.number}`, raisedBy: c.raised_by, kind: c.kind, category: c.category, place: c.place, description: c.description, hasPhoto: !!c.photo, urgent: c.urgent, status: c.status, staffId: c.staff_id, staff: c.staff, createdAt: c.created_at });
+const complaintView = (c) => ({ id: c.id, number: `C-${c.number}`, raisedBy: c.raised_by, phone: c.phone ?? null, viaLink: !!c.via_link, kind: c.kind, category: c.category, place: c.place, description: c.description, hasPhoto: !!c.photo, urgent: c.urgent, status: c.status, staffId: c.staff_id, staff: c.staff, createdAt: c.created_at });
+/* Food, for PGs only */
+const pgOnly = (req, _res, next) => { if (req.property.type !== 'pg') throw missing('Food is only for PGs and hostels.'); next(); };
+admin.get('/food', pgOnly, async (req, res) => res.json(await foodBoard(req.property)));
+admin.put('/food', pgOnly, async (req, res) => { await setUpFood(req.property, check(setupRule, req.body)); res.json({ ok: true }); });
+
+/* Public link. Anyone with it can send a complaint to this property, so a new one can replace it. */
+async function replaceLink(p, token) {
+  await db.runTransaction(async (t) => {
+    const { public_token: old } = await get(propertyRef(p), t);
+    if (old) t.delete(publicLinkRef(old));
+    if (token) t.create(publicLinkRef(token), { property_id: p.id });
+    t.update(propertyRef(p), { public_token: token });
+  });
+}
+admin.get('/public-link', (req, res) => res.json({ token: req.property.public_token ?? null }));
+admin.post('/public-link', async (req, res) => {
+  const token = crypto.randomBytes(16).toString('base64url');
+  await replaceLink(req.property, token);
+  res.status(201).json({ token });
+});
+admin.delete('/public-link', async (req, res) => { await replaceLink(req.property, null); res.json({ ok: true }); });
+
 const complaintsOf = (p) => inside(p, 'complaints');
 const oneComplaint = async (req) => { const c = await get(complaintsOf(req.property).doc(String(idFrom(req)))); if (!c) throw missing('Complaint not found.'); return c; };
 // The latest 300, and every open one however old it is.

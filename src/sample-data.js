@@ -1,7 +1,7 @@
 import bcrypt from 'bcryptjs';
 import { APP_FEE, CATALOG } from './catalog.js';
 import { addDays, addMonths, lastMonths, nights, thisMonth, today } from './dates.js';
-import { db, inside, layoutRef, loginRef, monthRef, newId, properties, users } from './db.js';
+import { db, foodDays, inside, layoutRef, loginRef, monthRef, newId, properties, users } from './db.js';
 import { appMonthRef, missingCharges } from './services/money.js';
 import { propertyData } from './services/properties.js';
 import { newUser } from './services/users.js';
@@ -23,7 +23,7 @@ const PROPERTIES = [
     complaints: [['Someone parked in my slot', 'Complaint', 'Parking', 'Car park', 'New', null, 3], ['Lift stops between floors', 'Repair', 'Lift', 'Lift A', 'In progress', 2, 4, true], ['Low water pressure', 'Repair', 'Water supply', 'Flat A-302', 'New', null, 1]] },
   { type: 'pg', name: 'Sai Krupa Ladies PG', city: 'Hyderabad', admin: 'Padma Reddy', months: 2, feesPaid: [2], rooms: '101:2:2 102:3:2 103:2:1 201:2:2 202:3:3 203:1:0', expenses: [16000, 14500, 6200, 2100, 1200, 2800], staff: [], complaints: [] },
   { type: 'hotel', name: 'Palm Grove Inn', city: 'Goa', admin: 'Savio Dsouza', months: 3, feesPaid: [3, 2, 1, 0], rooms: '101:2:1 102:2:0 103:1:1 201:2:1 202:3:1 203:2:0', expenses: [62000, 28000, 24000, 17000, 14000, 9000], staff: [], complaints: [] },
-  { type: 'apt', name: 'Silver Heights', city: 'Chennai', admin: 'Murali Krishnan', months: 11, paused: true, feesPaid: [11, 10, 9, 8, 7, 6, 5, 4, 3, 2], rooms: 'A-101:2:1 A-102:2:1 A-201:3:0 A-202:1:1', expenses: [14000, 7000, 5000, 3500, 4000, 3000], staff: [], complaints: [] },
+  { type: 'apt', name: 'Silver Heights', city: 'Chennai', admin: 'Murali Krishnan', months: 11, blocked: true, feesPaid: [11, 10, 9, 8, 7, 6, 5, 4, 3, 2], rooms: 'A-101:2:1 A-102:2:1 A-201:3:0 A-202:1:1', expenses: [14000, 7000, 5000, 3500, 4000, 3000], staff: [], complaints: [] },
 ];
 
 export async function seed(password = 'demo1234') {
@@ -49,8 +49,8 @@ export async function seed(password = 'demo1234') {
     const contact = { admin: p.admin, phone: `123450000${num}`, email: `${dot(p.admin)}@example.com` };
     const adminId = person('admin', contact.admin, contact.phone, contact.email, { property_id: id });
     const property = { id, ...propertyData({ type: p.type, name: p.name, city: p.city, ...contact, adminId, fee: APP_FEE[p.type], joinedOn: `${first}-01` }) };
-    if (p.paused) Object.assign(property, { active: false, remind_at: null, pauses: [{ from_month: addMonths(month, -1), to_month: null }] });
-    property.staff = p.staff.map(([name, role]) => ({ id: newId(), name, role }));
+    if (p.blocked) Object.assign(property, { active: false, blocked_for: 'unpaid', remind_at: null, pauses: [{ from_month: addMonths(month, 1), to_month: null }] });
+    property.staff = p.staff.map(([name, role], i) => ({ id: newId(), name, role, phone: `12345${num}8${String(i + 1).padStart(3, '0')}` }));
 
     for (const ago of p.feesPaid) {
       const m = addMonths(month, -ago);
@@ -72,6 +72,7 @@ export async function seed(password = 'demo1234') {
     const guests = p.type === 'hotel' ? Array.from({ length: 12 }, (_, i) => { const g = { name: PEOPLE[(i + 5) % PEOPLE.length], phone: `12345${num}9${String(i).padStart(3, '0')}`, email: null }; return { ...g, id: person('user', g.name, g.phone, null, { active: false, password_hash: null, property_id: id, property_ids: [id] }) }; }) : [];
     const floors = {};
     const rooms = [];
+    const eaters = [];
     let k = 0;
     for (const [r, spec] of p.rooms.split(' ').entries()) {
       const [number, kind, full] = spec.split(':');
@@ -90,7 +91,9 @@ export async function seed(password = 'demo1234') {
         const who = { name, phone: `12345${num}${String(k + 1).padStart(4, '0')}`, email: `${dot(name)}${num}${k + 1}@example.com` };
         const { stay, pays } = currentStay(property, place, who, k, first);
         const openStays = []; // filled in once the stay has its id
-        unit.stay_id = addStay(stay, person('user', who.name, who.phone, who.email, { property_id: id, property_ids: [id], open_stays: openStays }), pays);
+        const userId = person('user', who.name, who.phone, who.email, { property_id: id, property_ids: [id], open_stays: openStays });
+        eaters.push(userId);
+        unit.stay_id = addStay(stay, userId, pays);
         openStays.push(unit.stay_id);
         k += 1;
       }
@@ -113,10 +116,14 @@ export async function seed(password = 'demo1234') {
       const at = new Date(Date.now() - hours * 3600e3).toISOString();
       const staff = who === null ? null : property.staff[who];
       const steps = ['Raised', ...(staff ? [`Assigned to ${staff.name}`] : []), ...(['In progress', 'Done'].includes(status) ? ['Work started'] : []), ...(status === 'Done' ? ['Marked as done'] : [])];
-      save(inside(property, 'complaints').doc(String(newId())), { number: 101 + i, user_id: null, raised_by: PEOPLE[i + 1], kind, category, place, description, photo: null, urgent: !!urgent, status, open: status !== 'Done', staff_id: staff?.id ?? null, staff: staff?.name ?? null, created_at: at, events: steps.map((text) => ({ text, at })) });
+      save(inside(property, 'complaints').doc(String(newId())), { number: 101 + i, user_id: null, raised_by: PEOPLE[i + 1], phone: null, via_link: false, kind, category, place, description, photo: null, urgent: !!urgent, status, open: status !== 'Done', staff_id: staff?.id ?? null, staff: staff?.name ?? null, created_at: at, events: steps.map((text) => ({ text, at })) });
     }
     property.last_complaint = 100 + p.complaints.length;
     property.open_complaints = p.complaints.filter((c) => c[4] !== 'Done').length;
+    if (p.type === 'pg') for (const [d, date] of [now, addDays(now, 1)].entries()) {
+      const choices = Object.fromEntries(eaters.filter((_, i) => (i + d) % 4).map((userId, i) => [userId, { morning: (i + d) % 5 > 0, afternoon: (i + d) % 3 > 0, night: (i + d) % 6 > 0 }]));
+      save(foodDays.doc(`${property.id}_${date}`), { property_id: property.id, date, choices, menu: { morning: { served: true, text: ['Idli and sambar', 'Poha'][d] }, afternoon: { served: true, text: ['Rice, dal and sabzi', 'Lemon rice'][d] }, night: { served: true, text: ['Chapati and paneer', 'Chapati and dal'][d] } } });
+    }
     const { id: propertyId, ...data } = property;
     save(properties.doc(String(propertyId)), data);
   }
@@ -137,6 +144,7 @@ function currentStay(property, place, who, k, first) {
   const from = hotel ? addDays(now, -(k % 3) - 1) : `${start < first ? first : start}-0${1 + (k % 5)}`;
   const stay = { ...place, ...who, from_date: from, checkout_date: hotel ? addDays(now, (k % 4) + 1) : null, ended_on: null, deposit: hotel ? 0 : place.price, charges: [] };
   stay.charges = missingCharges(property, stay);
+  if (!hotel && k % 9 === 2) Object.assign(stay, { leave_on: addDays(now, 12 + k), notice_on: addDays(now, -5) });
   const pays = stay.charges.map((b, i) => {
     const on = hotel ? from : addDays(b.due_date, (k % 4) - 1);
     return { amount: i === stay.charges.length - 1 ? b.amount * share : b.amount, mode: k % 2 ? 'Cash' : 'UPI', paid_on: on > now ? now : on < from ? from : on };

@@ -101,8 +101,14 @@ With `NODE_ENV=production` the server will not start while the secret, messages 
 - Rent is charged per calendar month, in full, on the due day the admin chose. Someone who joins after the due day pays on the joining date.
 - A hotel bill is the nightly price times the nights, due at check-out.
 - Payments clear the oldest bill first. Deposits are recorded but not counted as income.
-- The app fee is due on the 10th. A new account has 7 days for its first payment, and paused months have no fee.
-- Pausing a property stops its admin and residents from signing in.
+- The app fee is due on the 10th. A new account has 7 days for its first payment.
+- The super admin can block and release any account. While it is blocked, its admin and residents cannot sign in and its public form is closed. Nothing is deleted.
+- With automatic blocking on (the default), an account with an unpaid app fee from an earlier month is blocked when the next month starts. It is released when those months are paid. An account released by hand stays open until the next month starts. An account blocked by hand opens only when it is released by hand.
+- A blocked account still owes what was due, and new fees stop from the month after.
+- The public link asks for a mobile number and finds only someone staying at that property now. It shows their first name and room. The number is not checked with an OTP, so anyone who has the link and knows a resident's number can see that, send a complaint, change a meal or set a leaving date for them. After 15 numbers that are not found, that internet address must wait 15 minutes.
+- Someone whose number is not registered can still send a complaint with their name.
+- Leaving date (PGs and apartments): a resident can choose the notice period (30 days to begin with, the admin can change it) or any date within a year. It shows on their bed or flat. Nothing else happens by itself: the admin marks the place vacant, and rent is charged until then.
+- Food (PGs only): residents choose morning, afternoon and night for today and tomorrow, until the closing time the admin sets (7 am, 11 am and 6 pm to begin with). Records of earlier days are deleted just after midnight, or when the server next starts.
 - When a bed, room or flat is marked vacant, that person can no longer sign in. An unpaid balance stays in the payment list.
 - Reminders go out at the time each property chose, once a day at most per person. The server must be running at that time or later that day.
 
@@ -111,8 +117,8 @@ Fees, categories and starting room types are in `src/catalog.js`.
 ## Folders
 
 ```
-src/routes       auth, super, admin and user addresses
-src/services     money, reminders, OTP codes, messages
+src/routes       auth, super, admin, user and public form addresses
+src/services     money, blocking, reminders, complaints, food, notice, OTP codes, messages
 src/middleware   sign-in and permission checks
 src/db.js        connection to Firestore and the list of collections
 scripts          seed

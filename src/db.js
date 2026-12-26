@@ -9,6 +9,9 @@
 //   months         totals per month, so the dashboard does not read every payment
 // app_months     app fee payments, one document per property and month
 // app_reminders  app fee reminders sent to admins
+// food_days      meal choices, one document per PG and day; only today and tomorrow are kept
+// public_links   public link -> property
+// settings       choices of the super admin
 // codes          OTP and password reset codes
 //
 // Days are text like 2026-01-31 and months like 2026-01. Money is whole rupees.
@@ -20,7 +23,11 @@ import { config } from './config.js';
 async function connect() {
   if (config.memory) {
     const { FirestoreMock } = await import('@firebase-bridge/firestore-admin');
-    return new FirestoreMock().createDatabase().firestore();
+    const memory = new FirestoreMock();
+    // It finds conflicts by the time in milliseconds, so no two moments may be the same.
+    let now = 0;
+    memory.systemTime.custom(() => { now = Math.max(now + 1, Date.now()); return new Date(now); });
+    return memory.createDatabase().firestore();
   }
   const { projectId, clientEmail, privateKey } = config.firebase;
   // Google's emulator needs no key.
@@ -35,6 +42,9 @@ export const properties = db.collection('properties');
 export const appMonths = db.collection('app_months');
 export const appReminders = db.collection('app_reminders');
 export const codes = db.collection('codes');
+export const foodDays = db.collection('food_days');
+export const appSettings = db.collection('settings').doc('app');
+export const publicLinkRef = (token) => db.collection('public_links').doc(token);
 export const loginRef = (kind, value) => db.collection('logins').doc(`${kind}:${encodeURIComponent(value)}`);
 export const propertyRef = (p) => properties.doc(String(p.id));
 export const inside = (p, name) => propertyRef(p).collection(name);

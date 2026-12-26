@@ -78,16 +78,3 @@ export async function runReminders(day = today(), time = clock()) {
   }
   return sent;
 }
-
-export function startReminders() {
-  let busy = false;
-  const tick = async () => {
-    if (busy) return;
-    busy = true;
-    try { const n = await runReminders(); if (n) console.log(`Sent ${n} payment reminders`); } catch (e) { console.error(`Reminders could not run, trying again in a minute: ${e.message}`); } finally { busy = false; }
-  };
-  tick();
-  const timer = setInterval(tick, 60e3);
-  timer.unref();
-  return () => clearInterval(timer);
-}

@@ -11,6 +11,7 @@ import { auth } from './routes/auth.js';
 import { superAdmin } from './routes/super.js';
 import { admin } from './routes/admin.js';
 import { user } from './routes/user.js';
+import { publicForm } from './routes/public.js';
 
 const APP_ADDRESSES = ['capacitor://localhost', 'https://localhost', 'http://localhost'];
 
@@ -23,6 +24,7 @@ app.use('/api', rateLimit({ windowMs: 60e3, limit: 300, standardHeaders: true, l
 
 app.get('/api/health', async (_req, res) => { await properties.limit(1).get(); res.json({ ok: true }); });
 app.use('/api/auth', auth);
+app.use('/api/public', publicForm);
 app.use('/api/super', signedIn, only('super'), superAdmin);
 app.use('/api/admin', signedIn, only('admin', 'super'), withProperty, admin);
 app.use('/api/user', signedIn, only('user'), user);
